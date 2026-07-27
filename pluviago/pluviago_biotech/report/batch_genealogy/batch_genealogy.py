@@ -43,6 +43,13 @@ def get_columns():
             "width": 150
         },
         {
+            "label": "Mother Batch",
+            "fieldname": "mother_batch",
+            "fieldtype": "Link",
+            "options": "Production Batch",
+            "width": 150
+        },
+        {
             "label": "Inoculation Date",
             "fieldname": "inoculation_date",
             "fieldtype": "Date",
@@ -103,6 +110,7 @@ def get_data(filters):
             strain,
             generation_number,
             parent_batch,
+            mother_batch,
             inoculation_date,
             stage_decision,
             status,

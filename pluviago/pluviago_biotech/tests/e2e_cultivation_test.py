@@ -147,12 +147,17 @@ def _make_pb(strain, stage, gen, parent=None, fmb=None, vol=None,
         "parent_batch": parent,
         "inoculation_date": today(),
         "final_medium_batch": fmb,
-        "medium_volume_used": vol,
         "stage_decision": decision,
         "contamination_status": contamination,
         "phase": phase,
         "lineage_status": "Active",
     })
+    if vol:
+        pb.append("volume_additions", {
+            "addition_date": today(),
+            "medium_batch": fmb,
+            "volume_added": vol,
+        })
     if decision == "Scale Up":
         pb.append("qc_readings", {
             "qc_type": "Process QC",
@@ -224,6 +229,7 @@ def _test_linear_scaleup(strain, fmb_main):
     ok("Flask: status = Scaled Up", flask.status == "Scaled Up")
     ok("Flask: lineage_status = Active", flask.lineage_status == "Active")
     ok("Flask: no parent_batch", not flask.parent_batch)
+    ok("Flask: mother_batch = self (root)", flask.mother_batch == flask.name)
 
     fmb_rem = frappe.db.get_value("Final Medium Batch", fmb_main, "remaining_volume")
     ok("FMB decremented by 1 L after Flask submit",
@@ -236,18 +242,21 @@ def _test_linear_scaleup(strain, fmb_main):
     ok("25L PBR: reactor_volume = 25 L", pbr25.reactor_volume == 25)
     ok("25L PBR: parent_batch = Flask", pbr25.parent_batch == flask.name)
     ok("25L PBR: status = Scaled Up", pbr25.status == "Scaled Up")
+    ok("25L PBR: mother_batch = Flask", pbr25.mother_batch == flask.name)
 
     # ── 275L PBR Gen 3 ─────────────────────────────────────────────────────────
     pbr275 = _make_pb(strain, "275L PBR", gen=3, parent=pbr25.name, fmb=fmb_main, vol=1.0)
     ok("275L PBR: generation_number = 3", pbr275.generation_number == 3)
     ok("275L PBR: reactor_volume = 275 L", pbr275.reactor_volume == 275)
     ok("275L PBR: parent = 25L", pbr275.parent_batch == pbr25.name)
+    ok("275L PBR: mother_batch = Flask", pbr275.mother_batch == flask.name)
 
     # ── 925L PBR Gen 4 ─────────────────────────────────────────────────────────
     pbr925 = _make_pb(strain, "925L PBR", gen=4, parent=pbr275.name, fmb=fmb_main, vol=1.0)
     ok("925L PBR: generation_number = 4", pbr925.generation_number == 4)
     ok("925L PBR: reactor_volume = 925 L", pbr925.reactor_volume == 925)
     ok("925L PBR: parent = 275L", pbr925.parent_batch == pbr275.name)
+    ok("925L PBR: mother_batch = Flask", pbr925.mother_batch == flask.name)
 
     # ── 6600L PBR Gen 5 (Green Phase) ─────────────────────────────────────────
     pbr6600 = _make_pb(strain, "6600L PBR", gen=5, parent=pbr925.name,
@@ -256,6 +265,7 @@ def _test_linear_scaleup(strain, fmb_main):
     ok("6600L PBR: reactor_volume = 6600 L", pbr6600.reactor_volume == 6600)
     ok("6600L PBR: phase = Green Phase", pbr6600.phase == "Green Phase")
     ok("6600L PBR: parent = 925L", pbr6600.parent_batch == pbr925.name)
+    ok("6600L PBR: mother_batch = Flask", pbr6600.mother_batch == flask.name)
 
     # ── FMB volume after 5 stages (5 × 1 L) ───────────────────────────────────
     fmb_rem_after = frappe.db.get_value("Final Medium Batch", fmb_main, "remaining_volume")
@@ -635,7 +645,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
 
     child = frappe.db.get_value(
         "Production Batch", child_name,
-        ["current_stage", "parent_batch", "generation_number", "lineage_status"],
+        ["current_stage", "parent_batch", "generation_number", "lineage_status", "mother_batch"],
         as_dict=True
     )
     ok("T10.3: Child Flask: current_stage = Flask", child.current_stage == "Flask")
@@ -645,6 +655,10 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
        child.generation_number == 1,
        f"got {child.generation_number}")
     ok("T10.3: Child Flask: lineage_status = Active", child.lineage_status == "Active")
+    # mother_batch (origin) survives Return-to-Cultivation unchanged, unlike generation_number
+    ok("T10.3: Child Flask: mother_batch = original root Flask (survives return)",
+       child.mother_batch == src_flask.name,
+       f"got {child.mother_batch}, expected {src_flask.name}")
 
     # Source lineage_status → Returned
     src_lineage = frappe.db.get_value("Production Batch", src_275l.name, "lineage_status")
@@ -773,13 +787,16 @@ def _test_batch_split(strain, fmb_main):
     for c_name in children:
         c = frappe.db.get_value(
             "Production Batch", c_name,
-            ["current_stage", "parent_batch", "generation_number", "lineage_status"],
+            ["current_stage", "parent_batch", "generation_number", "lineage_status", "mother_batch"],
             as_dict=True
         )
         ok(f"T9.1: Split child stage = 25L PBR", c.current_stage == "25L PBR")
         ok(f"T9.1: Split child parent = Flask", c.parent_batch == split_flask.name)
         ok(f"T9.1: Split child gen = 2 (parent+1)", c.generation_number == 2)
         ok(f"T9.1: Split child lineage_status = Active", c.lineage_status == "Active")
+        ok(f"T9.1: Split child mother_batch = split source's mother_batch",
+           c.mother_batch == split_flask.mother_batch,
+           f"got {c.mother_batch}, expected {split_flask.mother_batch}")
 
     tree = split_doc.get_full_tree()
     ok("T9.1: Flask tree has 2 split children", len(tree) == 2, f"got {len(tree)}")
@@ -871,9 +888,11 @@ def _test_fmb_volume_exhaustion(strain, fmb_small):
         "generation_number": 1,
         "inoculation_date": today(),
         "final_medium_batch": fmb_small,
-        "medium_volume_used": 0.5,
         "lineage_status": "Active",
         "stage_decision": "Scale Up",
+    })
+    pb3_doc.append("volume_additions", {
+        "addition_date": today(), "medium_batch": fmb_small, "volume_added": 0.5,
     })
     pb3_doc.append("qc_readings", {
         "qc_type": "Process QC",
@@ -971,9 +990,11 @@ def _test_negative_cases(strain, fmb_main):
         "generation_number": 2,
         "inoculation_date": today(),
         "final_medium_batch": fmb_main,
-        "medium_volume_used": 20.0,
         "inoculum_volume_in": 10.0,   # 30 > 25 L reactor
         "lineage_status": "Active",
+    })
+    pb_capacity.append("volume_additions", {
+        "addition_date": today(), "medium_batch": fmb_main, "volume_added": 20.0,
     })
     expect_throw("T2.5: Reactor capacity 30L > 25L blocked",
         lambda: pb_capacity.insert(ignore_permissions=True),
@@ -1090,10 +1111,12 @@ def _test_culture_volume_tracking(strain, fmb_main):
         "parent_batch": parent_flask.name,
         "inoculation_date": today(),
         "final_medium_batch": fmb_main,
-        "medium_volume_used": 0.5,
         "inoculum_volume_in": 0.3,
         "lineage_status": "Active",
         "stage_decision": "Scale Up",
+    })
+    child_a.append("volume_additions", {
+        "addition_date": today(), "medium_batch": fmb_main, "volume_added": 0.5,
     })
     child_a.append("qc_readings", {
         "qc_type": "Process QC", "qc_date": today(),
@@ -1117,10 +1140,12 @@ def _test_culture_volume_tracking(strain, fmb_main):
         "parent_batch": parent_flask.name,
         "inoculation_date": today(),
         "final_medium_batch": fmb_main,
-        "medium_volume_used": 0.5,
         "inoculum_volume_in": 0.4,
         "lineage_status": "Active",
         "stage_decision": "Scale Up",
+    })
+    child_b.append("volume_additions", {
+        "addition_date": today(), "medium_batch": fmb_main, "volume_added": 0.5,
     })
     child_b.append("qc_readings", {
         "qc_type": "Process QC", "qc_date": today(),
@@ -1177,9 +1202,11 @@ def _test_culture_volume_tracking(strain, fmb_main):
         "parent_batch": pb_parent_2.name,
         "inoculation_date": today(),
         "final_medium_batch": fmb_main,
-        "medium_volume_used": 0.3,
         "lineage_status": "Active",
         "stage_decision": "Scale Up",
+    })
+    pb_child_2.append("volume_additions", {
+        "addition_date": today(), "medium_batch": fmb_main, "volume_added": 0.3,
     })
     pb_child_2.append("qc_readings", {
         "qc_type": "Process QC", "qc_date": today(),

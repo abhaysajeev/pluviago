@@ -374,41 +374,51 @@ def _deduct_from_medium_sources(fmb_doc):
 
 
 def _deduct_from_fmb(prod_doc):
-    """Production Batch submission — deduct consumed volume from Final Medium Batch."""
-    batch_name = prod_doc.get("final_medium_batch")
-    vol = prod_doc.get("medium_volume_used") or 0
-    if not batch_name or vol <= 0:
-        return
+    """
+    Production Batch submission — deduct each Volume Addition row from its own
+    Final Medium Batch. A batch can top up from multiple different FMBs across
+    separate additions, so this groups rows by medium_batch and deducts each total.
+    """
+    totals = {}
+    for row in prod_doc.get("volume_additions") or []:
+        if not row.medium_batch or not (row.volume_added or 0):
+            continue
+        totals[row.medium_batch] = totals.get(row.medium_batch, 0) + row.volume_added
 
-    fmb = frappe.db.get_value(
-        "Final Medium Batch", batch_name,
-        ["name", "status", "remaining_volume", "actual_final_volume",
-         "final_required_volume", "volume_consumed", "expiry_date"],
-        as_dict=True,
-    )
-    if not fmb:
-        frappe.throw(f"Final Medium Batch <b>{batch_name}</b> not found.")
-    if fmb.expiry_date and str(fmb.expiry_date) < frappe.utils.today():
-        frappe.throw(
-            f"Final Medium Batch <b>{batch_name}</b> expired on <b>{fmb.expiry_date}</b>. "
-            "Expired batches cannot be consumed."
+    to_deduct = []
+    for batch_name, vol in totals.items():
+        fmb = frappe.db.get_value(
+            "Final Medium Batch", batch_name,
+            ["name", "status", "remaining_volume", "actual_final_volume",
+             "final_required_volume", "volume_consumed", "expiry_date"],
+            as_dict=True,
         )
-    remaining = fmb.remaining_volume
-    if remaining is None:
-        remaining = fmb.actual_final_volume or fmb.final_required_volume or 0
-    if vol > remaining:
-        frappe.throw(
-            f"Final Medium Batch <b>{batch_name}</b>: only <b>{remaining:.3f} L</b> remaining, "
-            f"but <b>{vol:.3f} L</b> is being consumed."
-        )
-    new_remaining = round(remaining - vol, 6)
-    new_consumed = round((fmb.volume_consumed or 0) + vol, 6)
-    new_status = "Used" if new_remaining <= 0 else "Partially Used"
-    frappe.db.set_value("Final Medium Batch", fmb.name, {
-        "remaining_volume": new_remaining,
-        "volume_consumed": new_consumed,
-        "status": new_status,
-    })
+        if not fmb:
+            frappe.throw(f"Final Medium Batch <b>{batch_name}</b> not found.")
+        if fmb.expiry_date and str(fmb.expiry_date) < frappe.utils.today():
+            frappe.throw(
+                f"Final Medium Batch <b>{batch_name}</b> expired on <b>{fmb.expiry_date}</b>. "
+                "Expired batches cannot be consumed."
+            )
+        remaining = fmb.remaining_volume
+        if remaining is None:
+            remaining = fmb.actual_final_volume or fmb.final_required_volume or 0
+        if vol > remaining:
+            frappe.throw(
+                f"Final Medium Batch <b>{batch_name}</b>: only <b>{remaining:.3f} L</b> remaining, "
+                f"but <b>{vol:.3f} L</b> is being consumed."
+            )
+        to_deduct.append((fmb, vol, remaining))
+
+    for fmb, vol, remaining in to_deduct:
+        new_remaining = round(remaining - vol, 6)
+        new_consumed = round((fmb.volume_consumed or 0) + vol, 6)
+        new_status = "Used" if new_remaining <= 0 else "Partially Used"
+        frappe.db.set_value("Final Medium Batch", fmb.name, {
+            "remaining_volume": new_remaining,
+            "volume_consumed": new_consumed,
+            "status": new_status,
+        })
 
 
 def reverse_medium_volume(doc):
@@ -445,27 +455,30 @@ def _reverse_medium_sources(fmb_doc):
 
 
 def _reverse_fmb(prod_doc):
-    """Restore Final Medium Batch volume when a Production Batch is cancelled."""
-    batch_name = prod_doc.get("final_medium_batch")
-    vol = prod_doc.get("medium_volume_used") or 0
-    if not batch_name or vol <= 0:
-        return
+    """Restore Final Medium Batch volumes when a Production Batch is cancelled —
+    each Volume Addition row restored back to its own Final Medium Batch."""
+    totals = {}
+    for row in prod_doc.get("volume_additions") or []:
+        if not row.medium_batch or not (row.volume_added or 0):
+            continue
+        totals[row.medium_batch] = totals.get(row.medium_batch, 0) + row.volume_added
 
-    fmb = frappe.db.get_value(
-        "Final Medium Batch", batch_name,
-        ["name", "remaining_volume", "volume_consumed", "status"],
-        as_dict=True,
-    )
-    if not fmb:
-        return
-    new_remaining = round((fmb.remaining_volume or 0) + vol, 6)
-    new_consumed = round(max((fmb.volume_consumed or 0) - vol, 0), 6)
-    new_status = "Approved" if new_consumed <= 0 else "Partially Used"
-    frappe.db.set_value("Final Medium Batch", fmb.name, {
-        "remaining_volume": new_remaining,
-        "volume_consumed": new_consumed,
-        "status": new_status,
-    })
+    for batch_name, vol in totals.items():
+        fmb = frappe.db.get_value(
+            "Final Medium Batch", batch_name,
+            ["name", "remaining_volume", "volume_consumed", "status"],
+            as_dict=True,
+        )
+        if not fmb:
+            continue
+        new_remaining = round((fmb.remaining_volume or 0) + vol, 6)
+        new_consumed = round(max((fmb.volume_consumed or 0) - vol, 0), 6)
+        new_status = "Approved" if new_consumed <= 0 else "Partially Used"
+        frappe.db.set_value("Final Medium Batch", fmb.name, {
+            "remaining_volume": new_remaining,
+            "volume_consumed": new_consumed,
+            "status": new_status,
+        })
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,68 @@
+{
+ "actions": [],
+ "creation": "2026-07-27 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "addition_date",
+  "medium_batch",
+  "volume_added",
+  "column_break_identity",
+  "added_by",
+  "remarks"
+ ],
+ "fields": [
+  {
+   "default": "Today",
+   "fieldname": "addition_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Addition Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "medium_batch",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Medium Batch",
+   "options": "Final Medium Batch",
+   "reqd": 1,
+   "description": "The specific Final Medium Batch this top-up draws from."
+  },
+  {
+   "fieldname": "volume_added",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Volume Added (L)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_identity",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "added_by",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Added By",
+   "options": "User"
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-07-27 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Pluviago Biotech",
+ "name": "Production Batch Volume Log",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

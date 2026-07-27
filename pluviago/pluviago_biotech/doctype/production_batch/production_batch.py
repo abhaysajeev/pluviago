@@ -13,12 +13,62 @@ STAGE_VOLUMES = {
 RETURN_ELIGIBLE_STAGES = ("275L PBR", "6600L PBR")
 
 
+STAGE_NAME_CODE = {
+    "Flask": "FLK",
+    "25L PBR": "P25",
+    "275L PBR": "P275",
+    "925L PBR": "P925",
+    "6600L PBR": "P6600",
+}
+
+
 class ProductionBatch(Document):
+    def autoname(self):
+        """Batch numbers are derived from the inoculum source (strain + stage)
+        instead of an arbitrary counter. Root batches (no parent) are marked
+        with a trailing -R, since they ARE the inoculum source for everything
+        that traces back to them via parent_batch/mother_batch."""
+        from frappe.model.naming import make_autoname
+
+        strain_code = frappe.db.get_value("Pluviago Strain", self.strain, "strain_id") or "STR"
+        stage_code = STAGE_NAME_CODE.get(self.current_stage, "GEN")
+
+        if not self.parent_batch:
+            self.name = make_autoname(f"{strain_code}-{stage_code}-R-.####")
+        else:
+            self.name = make_autoname(f"{strain_code}-{stage_code}-.####")
+
     def before_validate(self):
         if self.current_stage and self.current_stage in STAGE_VOLUMES:
-            self.reactor_volume = STAGE_VOLUMES[self.current_stage]
+            if self.current_stage == "Flask":
+                # Flask capacity is editable — physical flasks vary in size.
+                # Only default it when empty; never override an operator's value.
+                if not self.reactor_volume:
+                    self.reactor_volume = STAGE_VOLUMES["Flask"]
+            else:
+                # PBR stages are standardized equipment — always enforced.
+                self.reactor_volume = STAGE_VOLUMES[self.current_stage]
         if not self.lineage_status:
             self.lineage_status = "Active"
+        self._set_mother_batch()
+        self._set_volume_rollups()
+
+    def _set_volume_rollups(self):
+        """Medium total is computed from the Volume Additions log, not hand-entered,
+        so there is a single source of truth for stepwise medium top-ups. Inoculum is
+        a one-time transfer from the parent batch, entered directly — not part of this log."""
+        self.medium_volume_used = sum(r.volume_added or 0 for r in self.volume_additions)
+
+    def _set_mother_batch(self):
+        """Compute the ultimate lineage root in O(1) per save by inheriting
+        the parent's already-computed mother_batch instead of walking the chain."""
+        if not self.parent_batch:
+            self.mother_batch = self.name
+        else:
+            parent_mother = frappe.db.get_value(
+                "Production Batch", self.parent_batch, "mother_batch"
+            )
+            self.mother_batch = parent_mother or self.parent_batch
 
     def before_save(self):
         if not self.batch_number:
@@ -95,6 +145,15 @@ class ProductionBatch(Document):
                 "Change Stage Decision to <b>Harvest</b> or <b>Dispose</b>."
             )
 
+        # ── Contamination gate — no new volume additions on a contaminated batch ──
+        if self.contamination_status == "Contaminated" and not self.is_new():
+            before = self.get_doc_before_save()
+            old_count = len(before.volume_additions) if before else 0
+            if len(self.volume_additions) > old_count:
+                frappe.throw(
+                    "Cannot add volume to a <b>Contaminated</b> batch."
+                )
+
         # ── Role gate: only Supervisor / Manager can approve Scale Up ──────────
         if self.stage_decision == "Scale Up":
             _SCALE_UP_ROLES = {
@@ -149,8 +208,8 @@ class ProductionBatch(Document):
             )
 
     def on_submit(self):
-        # Deduct medium volume from linked Final Medium Batch
-        if self.final_medium_batch and self.medium_volume_used:
+        # Deduct medium volume — each Volume Addition row from its own Final Medium Batch
+        if self.volume_additions:
             from pluviago.pluviago_biotech.utils.stock_utils import deduct_medium_volume
             deduct_medium_volume(self)
 
@@ -161,8 +220,8 @@ class ProductionBatch(Document):
     def on_cancel(self):
         self.db_set("status", "Active")
 
-        # Restore medium volume to Final Medium Batch
-        if self.final_medium_batch and self.medium_volume_used:
+        # Restore medium volume — each Volume Addition row back to its own Final Medium Batch
+        if self.volume_additions:
             from pluviago.pluviago_biotech.utils.stock_utils import reverse_medium_volume
             reverse_medium_volume(self)
 
@@ -278,8 +337,14 @@ class ProductionBatch(Document):
         child.lineage_status = "Active"
         child.inoculation_date = return_date
         child.final_medium_batch = dilution_medium_batch or None
-        child.medium_volume_used = flt(dilution_volume) if dilution_volume else None
         child.inoculum_volume_in = withdrawal_volume
+        if dilution_volume:
+            child.append("volume_additions", {
+                "addition_date": return_date,
+                "volume_added": flt(dilution_volume),
+                "medium_batch": dilution_medium_batch or None,
+                "remarks": "Initial dilution medium",
+            })
         child.remarks = (
             f"Return-to-Cultivation from {self.name}. "
             f"Reason: {reason or 'N/A'}"

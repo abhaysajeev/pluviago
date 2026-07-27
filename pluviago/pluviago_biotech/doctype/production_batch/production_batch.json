@@ -1,16 +1,16 @@
 {
  "actions": [],
- "autoname": "naming_series:",
+ "autoname": "autoname",
  "creation": "2024-01-01 00:00:00.000000",
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
-  "naming_series",
   "batch_number",
   "strain",
   "generation_number",
   "parent_batch",
+  "mother_batch",
   "column_break_header",
   "phase",
   "start_date",
@@ -32,6 +32,7 @@
   "inoculum_volume_in",
   "column_break_culture",
   "inoculum_volume_out",
+  "volume_additions",
   "section_break_qc",
   "qc_readings",
   "section_break_decision",
@@ -55,15 +56,6 @@
   "remarks"
  ],
  "fields": [
-  {
-   "fieldname": "naming_series",
-   "fieldtype": "Select",
-   "label": "Series",
-   "no_copy": 1,
-   "options": "PB-.YYYY.-.####",
-   "set_only_once": 1,
-   "default": "PB-.YYYY.-.####"
-  },
   {
    "fieldname": "batch_number",
    "fieldtype": "Data",
@@ -92,6 +84,15 @@
    "fieldtype": "Link",
    "label": "Parent Batch",
    "options": "Production Batch"
+  },
+  {
+   "description": "Ultimate lineage origin — the root batch this entire cultivation chain descended from. Auto-computed.",
+   "fieldname": "mother_batch",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Mother Batch",
+   "options": "Production Batch",
+   "read_only": 1
   },
   {
    "fieldname": "column_break_header",
@@ -154,8 +155,8 @@
    "fieldname": "reactor_volume",
    "fieldtype": "Float",
    "label": "Reactor Volume (L)",
-   "read_only": 1,
-   "description": "Auto-set from stage."
+   "read_only_depends_on": "eval:doc.current_stage != 'Flask'",
+   "description": "Editable vessel capacity for Flask (physical flasks vary in size); auto-set and enforced from stage for PBR stages."
   },
   {
    "fieldname": "planned_volume",
@@ -172,7 +173,8 @@
    "fieldname": "final_medium_batch",
    "fieldtype": "Link",
    "label": "Final Medium Batch",
-   "options": "Final Medium Batch"
+   "options": "Final Medium Batch",
+   "description": "Default/reference medium batch for this stage. Actual consumption is tracked per-row in Volume Additions below, which may draw from multiple batches."
   },
   {
    "fieldname": "column_break_medium",
@@ -181,7 +183,9 @@
   {
    "fieldname": "medium_volume_used",
    "fieldtype": "Float",
-   "label": "Medium Volume Used (L)"
+   "label": "Medium Volume Used (L)",
+   "read_only": 1,
+   "description": "Auto-computed: sum of all rows in the Volume Additions log below (may be drawn from multiple Final Medium Batches)."
   },
   {
    "fieldname": "section_break_culture",
@@ -210,6 +214,13 @@
    "label": "Inoculum Transferred Out (L)",
    "read_only": 1,
    "description": "Total culture volume withdrawn from this batch to seed child batches. Auto-calculated."
+  },
+  {
+   "fieldname": "volume_additions",
+   "fieldtype": "Table",
+   "label": "Volume Additions",
+   "options": "Production Batch Volume Log",
+   "description": "Stepwise medium top-ups within this stage (e.g. 1L → 2L → 4L). Editable only while Draft. Drives Medium Volume Used above."
   },
   {
    "fieldname": "section_break_qc",
@@ -356,7 +367,7 @@
  "modified_by": "Administrator",
  "module": "Pluviago Biotech",
  "name": "Production Batch",
- "naming_rule": "By Naming Series",
+ "naming_rule": "By script",
  "owner": "Administrator",
  "permissions": [
   {

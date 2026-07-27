@@ -9,6 +9,7 @@
   "naming_series",
   "incident_date",
   "production_batch",
+  "mother_batch",
   "reactor_stage",
   "column_break_identity",
   "reported_by",
@@ -68,6 +69,15 @@
    "label": "Production Batch",
    "options": "Production Batch",
    "reqd": 1
+  },
+  {
+   "description": "Fetched from the linked Production Batch — the ultimate lineage origin, for at-a-glance contamination investigation.",
+   "fetch_from": "production_batch.mother_batch",
+   "fieldname": "mother_batch",
+   "fieldtype": "Link",
+   "label": "Mother Batch",
+   "options": "Production Batch",
+   "read_only": 1
   },
   {
    "fieldname": "reactor_stage",
