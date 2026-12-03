@@ -1,0 +1,181 @@
+{
+ "actions": [],
+ "autoname": "field:bank_code",
+ "creation": "2026-12-03 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "bank_code",
+  "strain",
+  "source_batch",
+  "run_number",
+  "vessel_code",
+  "whole_batch",
+  "column_break_bank",
+  "bank_date",
+  "volume",
+  "storage_location",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "bank_code",
+   "fieldtype": "Data",
+   "label": "Bank Lot Code",
+   "unique": 1,
+   "in_list_view": 1,
+   "set_only_once": 1,
+   "description": "Leave empty to generate BK##-RUN-VESSEL-YYMMDD. Type it only for an existing lot."
+  },
+  {
+   "fieldname": "strain",
+   "fieldtype": "Link",
+   "label": "Strain",
+   "options": "Pluviago Strain",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "source_batch",
+   "fieldtype": "Link",
+   "label": "Source Batch",
+   "options": "Production Batch"
+  },
+  {
+   "fieldname": "run_number",
+   "fieldtype": "Int",
+   "label": "Run Number"
+  },
+  {
+   "fieldname": "vessel_code",
+   "fieldtype": "Select",
+   "label": "Vessel Code",
+   "options": "\nPL\nF0.01\nF0.05\nF0.1\nF0.25\nF0.5\nF1\nF2\nF5\nF10\nP25\nP275\nP925\nP6600"
+  },
+  {
+   "default": "0",
+   "fieldname": "whole_batch",
+   "fieldtype": "Check",
+   "label": "Whole Batch Banked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_bank",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "fieldname": "bank_date",
+   "fieldtype": "Date",
+   "label": "Bank Date",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "volume",
+   "fieldtype": "Float",
+   "label": "Volume Banked (L)",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "storage_location",
+   "fieldtype": "Data",
+   "label": "Storage Location",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-03 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Pluviago Biotech",
+ "name": "Bank Lot",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Production Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 0,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "QA Head",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 0,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "QC Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "role": "Production Supervisor",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Production Operator"
+  },
+  {
+   "read": 1,
+   "role": "Store Keeper"
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Pluviago Admin",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "search_fields": "strain,bank_date",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

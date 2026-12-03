@@ -11,10 +11,16 @@ def get_columns():
     return [
         {
             "label": "Batch",
-            "fieldname": "batch_number",
+            "fieldname": "name",
             "fieldtype": "Link",
             "options": "Production Batch",
             "width": 150
+        },
+        {
+            "label": "Batch Number",
+            "fieldname": "batch_number",
+            "fieldtype": "Data",
+            "width": 320
         },
         {
             "label": "Stage",
@@ -105,7 +111,8 @@ def get_data(filters):
     return frappe.db.sql(
         f"""
         SELECT
-            name as batch_number,
+            name,
+            batch_number,
             current_stage,
             strain,
             generation_number,

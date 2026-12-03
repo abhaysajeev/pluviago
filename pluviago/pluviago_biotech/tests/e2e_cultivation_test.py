@@ -87,6 +87,11 @@ def _step(title):
 # Setup helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _free_sg_code():
+    used = set(frappe.get_all("Pluviago Strain", pluck="sg_code"))
+    return next(f"SG{n:02d}" for n in range(99, 0, -1) if f"SG{n:02d}" not in used)
+
+
 def _create_strain():
     """Create a minimal Pluviago Strain for test use."""
     uid = frappe.utils.now_datetime().strftime("%H%M%S")
@@ -97,6 +102,7 @@ def _create_strain():
         "strain_type": "Microalgae",
         "species": "Haematococcus pluvialis",
         "status": "Active",
+        "sg_code": _free_sg_code(),
     })
     s.insert(ignore_permissions=True)
     _track("Pluviago Strain", s.name)
@@ -146,6 +152,10 @@ def _make_pb(strain, stage, gen, parent=None, fmb=None, vol=None,
         "generation_number": gen,
         "parent_batch": parent,
         "inoculation_date": today(),
+        "source": "RB" if parent else "FR",
+        "vessel_code": "F1" if stage == "Flask" else None,
+        "start_volume": 1,
+        "transfer_volume": 1,
         "final_medium_batch": fmb,
         "stage_decision": decision,
         "contamination_status": contamination,
@@ -169,6 +179,17 @@ def _make_pb(strain, stage, gen, parent=None, fmb=None, vol=None,
     pb.submit()
     _track("Production Batch", pb.name)
     return pb
+
+
+def _numbering_fields(source):
+    """Fields every hand-built Production Batch needs for its batch number."""
+    return {
+        "source": source,
+        "vessel_code": "F1",
+        "inoculation_date": today(),
+        "start_volume": 1,
+        "transfer_volume": 1,
+    }
 
 
 def _make_hb(pb_name, qc_pass=True, wet_biomass_kg=50.0):
@@ -590,6 +611,7 @@ def _test_contamination_early_harvest(strain, fmb_main):
     # Contaminated + Scale Up → blocked (test on draft insert, not on submitted doc)
     pb_block = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -635,7 +657,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         dilution_medium_batch=fmb_return,
         dilution_volume=0.5,
         return_date=today(),
-        returned_by=ADMIN,
+        returned_by=ADMIN, vessel_code="F1",
         reason="E2E test: maintain culture continuity"
     )
     _track("Production Batch", child_name)
@@ -704,7 +726,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         dilution_medium_batch=fmb_return,
         dilution_volume=0.3,
         return_date=today(),
-        returned_by=ADMIN,
+        returned_by=ADMIN, vessel_code="F1",
         reason="E2E test: second return from same 275L source"
     )
     _track("Production Batch", child2_name)
@@ -724,7 +746,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         lambda: flask_src_doc.create_return_batch(
             withdrawal_volume=1.0, dilution_medium_batch=None,
             dilution_volume=0, return_date=today(),
-            returned_by=ADMIN, reason="E2E negative test"
+            returned_by=ADMIN, vessel_code="F1", reason="E2E negative test"
         ), keyword="275L PBR or 6600L PBR")
 
     # ── Negative: withdrawal_volume = 0 blocked ───────────────────────────────
@@ -732,7 +754,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         lambda: src_doc.create_return_batch(
             withdrawal_volume=0, dilution_medium_batch=None,
             dilution_volume=0, return_date=today(),
-            returned_by=ADMIN, reason="negative test"
+            returned_by=ADMIN, vessel_code="F1", reason="negative test"
         ), keyword="greater than 0")
 
     # ── Negative: Return from Harvested batch blocked ──────────────────────────
@@ -742,13 +764,14 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         lambda: src_harvested.create_return_batch(
             withdrawal_volume=1.0, dilution_medium_batch=None,
             dilution_volume=0, return_date=today(),
-            returned_by=ADMIN, reason="E2E negative test"
+            returned_by=ADMIN, vessel_code="F1", reason="E2E negative test"
         ), keyword="Harvested")
     frappe.db.set_value("Production Batch", src_275l.name, "status", "Active")
 
     # ── Negative: Return from Draft batch blocked ──────────────────────────────
     draft_275 = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "275L PBR",
         "generation_number": 3,
@@ -760,7 +783,7 @@ def _test_return_to_cultivation(strain, fmb_main, fmb_return):
         lambda: draft_275.create_return_batch(
             withdrawal_volume=5.0, dilution_medium_batch=None,
             dilution_volume=0, return_date=today(),
-            returned_by=ADMIN, reason="E2E negative test"
+            returned_by=ADMIN, vessel_code="F1", reason="E2E negative test"
         ), keyword="Submitted batch")
 
 
@@ -812,6 +835,7 @@ def _test_batch_split(strain, fmb_main):
             "contamination_detected": 0,
         })
         c_doc.save(ignore_permissions=True)
+        c_doc.start_volume = c_doc.transfer_volume = 1
         c_doc.submit()
     ok("T9.1: Both split children submitted OK", True)
 
@@ -883,6 +907,7 @@ def _test_fmb_volume_exhaustion(strain, fmb_small):
     # PB3 tries 0.5 L → must be blocked (FMB exhausted)
     pb3_doc = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -931,6 +956,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T2.2: Wrong generation for root Flask ─────────────────────────────────
     pb_wronggen = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 2,
@@ -944,6 +970,7 @@ def _test_negative_cases(strain, fmb_main):
     parent_flask = _make_pb(strain, "Flask", gen=1, fmb=fmb_main, vol=0.3)
     pb_skip = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "275L PBR",
         "generation_number": 3,
@@ -957,6 +984,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T3.2: Wrong gen with correct stage ───────────────────────────────────
     pb_wronggen2 = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 5,
@@ -970,6 +998,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T3.4: Self-parent blocked ─────────────────────────────────────────────
     pb_self = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -985,6 +1014,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T2.5: Reactor capacity exceeded ──────────────────────────────────────
     pb_capacity = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 2,
@@ -1003,6 +1033,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T2.9: Submit with Pending decision blocked ────────────────────────────
     pb_pending = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -1017,6 +1048,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T4.1: Scale Up with no QC readings blocked ────────────────────────────
     pb_noqc = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -1030,6 +1062,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T4.2: Scale Up with Fail QC reading blocked ───────────────────────────
     pb_failqc = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -1047,6 +1080,7 @@ def _test_negative_cases(strain, fmb_main):
     # ── T4.3: Scale Up with contamination_detected=1 blocked ─────────────────
     pb_contamqc = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("FR"),
         "strain": strain,
         "current_stage": "Flask",
         "generation_number": 1,
@@ -1105,6 +1139,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     # ── Child A takes 0.3 L ────────────────────────────────────────────────────
     child_a = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 2,
@@ -1124,6 +1159,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     })
     child_a.insert(ignore_permissions=True)
     _track("Production Batch", child_a.name)
+    child_a.start_volume = child_a.transfer_volume = 1
     child_a.submit()
     frappe.db.commit()
 
@@ -1134,6 +1170,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     # ── Child B takes 0.4 L (total 0.7 of 0.9) ───────────────────────────────
     child_b = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 2,
@@ -1153,6 +1190,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     })
     child_b.insert(ignore_permissions=True)
     _track("Production Batch", child_b.name)
+    child_b.start_volume = child_b.transfer_volume = 1
     child_b.submit()
     frappe.db.commit()
 
@@ -1163,6 +1201,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     # ── Over-consumption blocked (0.9 available, 0.7 out, only 0.2 left) ──────
     child_over = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 2,
@@ -1178,6 +1217,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     })
     child_over.insert(ignore_permissions=True)
     _track("Production Batch", child_over.name)
+    child_over.start_volume = child_over.transfer_volume = 1
     expect_throw("T5.2: Inoculum over-consumption blocked (0.5 L > 0.2 remaining)",
         lambda: child_over.submit(),
         keyword="culture remaining")
@@ -1196,6 +1236,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
 
     pb_child_2 = frappe.get_doc({
         "doctype": "Production Batch",
+        **_numbering_fields("RB"),
         "strain": strain,
         "current_stage": "25L PBR",
         "generation_number": 2,
@@ -1214,6 +1255,7 @@ def _test_culture_volume_tracking(strain, fmb_main):
     })
     pb_child_2.insert(ignore_permissions=True)
     _track("Production Batch", pb_child_2.name)
+    pb_child_2.start_volume = pb_child_2.transfer_volume = 1
     pb_child_2.submit()
     frappe.db.commit()
 

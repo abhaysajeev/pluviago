@@ -30,6 +30,12 @@ def get_columns():
             "width": 150
         },
         {
+            "label": "Batch Number",
+            "fieldname": "production_batch_number",
+            "fieldtype": "Data",
+            "width": 320
+        },
+        {
             "label": "Strain",
             "fieldname": "strain",
             "fieldtype": "Data",
@@ -86,6 +92,7 @@ def get_data(filters):
             hb.name as batch_number,
             hb.harvest_date,
             hb.production_batch,
+            pb.batch_number as production_batch_number,
             pb.strain,
             hb.target_dry_weight,
             hb.actual_dry_weight,
