@@ -43,7 +43,26 @@ class ContaminationIncident(Document):
             )
 
     def on_submit(self):
-        pass
+        """
+        A resolved "Continue with Monitoring" incident means the culture
+        survived, so an open batch goes back to Clean. Otherwise it would be
+        numbered as Terminated.
+        """
+        if self.decision != "Continue with Monitoring" or not self.production_batch:
+            return
+        if frappe.db.get_value("Production Batch", self.production_batch, "docstatus") != 0:
+            return
+        others = {"production_batch": self.production_batch, "name": ["!=", self.name]}
+        if frappe.db.exists("Contamination Incident", {**others, "docstatus": 0}):
+            return
+        if frappe.db.exists("Contamination Incident", {
+            **others, "docstatus": 1, "decision": ["!=", "Continue with Monitoring"],
+        }):
+            return
+        frappe.db.set_value("Production Batch", self.production_batch, {
+            "contamination_status": "Clean",
+            "status": "Active",
+        })
 
     def on_cancel(self):
         """
