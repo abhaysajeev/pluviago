@@ -104,7 +104,7 @@
                  data-name="${escapeHtml(r.name)}" data-idx="${i}">
                 <span class="sl-search-lane">${escapeHtml(r.lane)}</span>
                 <span>
-                    <span class="sl-search-name">${escapeHtml(r.name)}</span>
+                    <span class="sl-search-name">${escapeHtml(r.title || r.name)}</span>
                     ${r.label ? `<div class="sl-search-label-cell">${escapeHtml(r.label)}</div>` : ""}
                 </span>
                 <span class="sl-search-label-cell">${escapeHtml(r.status)}</span>
@@ -225,7 +225,7 @@
                  data-name="${escapeHtml(card.name)}"
                  data-lane="${escapeHtml(card.lane)}"
                  title="${escapeHtml(card.doctype)}: ${escapeHtml(card.name)}">
-                <div class="sl-card-name">${escapeHtml(card.name)}</div>
+                <div class="sl-card-name">${escapeHtml(card.title || card.name)}</div>
                 ${card.label ? `<div class="sl-card-label">${escapeHtml(card.label)}</div>` : ""}
                 <div class="sl-card-meta">
                     <span class="sl-card-qty">${formatQty(card.qty, card.uom)}</span>

@@ -56,7 +56,7 @@ def get_kpi_snapshot():
         "ssbs_released": _count("Stock Solution Batch", {"preparation_status": "Released"}),
         "media_in_prep": _count("Medium Batch", {"preparation_status": ["in", ["Draft", "QC Pending"]]}),
         "fmbs_ready": _count("Final Medium Batch", {"status": "Approved"}),
-        "active_pbs": _count("Production Batch", {"status": ["not in", ["Harvested", "Disposed"]]}),
+        "active_pbs": _count("Production Batch", {"status": ["not in", ["Harvested", "Disposed", "Banked"]]}),
         "harvests_30d": frappe.db.sql("""
             SELECT COUNT(*) FROM `tabHarvest Batch` WHERE creation >= %s
         """, add_days(today(), -30))[0][0],
@@ -76,7 +76,7 @@ _SEARCH_DTS = [
     ("Stock Solution Batch", "solution_type",  ["name", "solution_type", "preparation_status"]),
     ("Medium Batch",         "medium_type",    ["name", "medium_type", "preparation_status"]),
     ("Final Medium Batch",   None,             ["name", "status"]),
-    ("Production Batch",     "strain",         ["name", "strain", "current_stage"]),
+    ("Production Batch",     "strain",         ["name", "strain", "current_stage", "batch_number"]),
     ("Harvest Batch",        "production_batch", ["name", "production_batch", "status"]),
     ("Extraction Batch",     "harvest_batch",  ["name", "harvest_batch", "status"]),
 ]
@@ -108,6 +108,11 @@ def search_batches(query, limit=15):
             seen = {r["name"]: r for r in rows_by_name}
             for r in rows_by_label:
                 seen.setdefault(r["name"], r)
+            if doctype == "Production Batch":  # also searchable by batch number
+                for r in frappe.db.get_all(
+                    doctype, filters=[["batch_number", "like", pattern]], fields=fields, limit=limit
+                ):
+                    seen.setdefault(r["name"], r)
             rows = list(seen.values())
         else:
             rows = frappe.db.get_all(doctype, filters=[["name", "like", pattern]],
@@ -119,6 +124,7 @@ def search_batches(query, limit=15):
             results.append({
                 "doctype": doctype,
                 "name":    r["name"],
+                "title":   r.get("batch_number") or r["name"],
                 "lane":    lane,
                 "label":   label or "",
                 "status":  r.get("status") or r.get("qc_status") or r.get("preparation_status")
@@ -370,6 +376,9 @@ def _card(doctype, name, is_focal=False):
     if doctype in ("Raw Material Batch", "Stock Solution Batch", "Medium Batch", "Final Medium Batch"):
         fields.append("expiry_date")
 
+    if doctype == "Production Batch":
+        fields.append("batch_number")
+
     row = frappe.db.get_value(doctype, name, fields, as_dict=True) or {}
 
     qty_val = row.get(qty_field) if qty_field else None
@@ -394,6 +403,7 @@ def _card(doctype, name, is_focal=False):
     return {
         "doctype":     doctype,
         "name":        name,
+        "title":       row.get("batch_number") or name,
         "lane":        DT_TO_LANE[doctype],
         "label":       row.get(label_field) if label_field else "",
         "qty":         qty_val,

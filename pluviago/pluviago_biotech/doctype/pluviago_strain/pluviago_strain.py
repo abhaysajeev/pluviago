@@ -1,3 +1,5 @@
+import re
+
 import frappe
 from frappe.model.document import Document
 
@@ -8,6 +10,8 @@ class PluviagoStrain(Document):
             self.strain_id = self.name
 
     def validate(self):
+        self._validate_batch_numbering_fields()
+
         if self.parent_strain and self.parent_strain == self.name:
             frappe.throw("A strain cannot be its own parent strain.")
 
@@ -28,6 +32,21 @@ class PluviagoStrain(Document):
                     indicator="orange",
                     title="Active Batches Found"
                 )
+
+    def _validate_batch_numbering_fields(self):
+        self.sg_code = (self.sg_code or "").strip().upper() or None
+        if self.sg_code and not re.fullmatch(r"SG\d{2}", self.sg_code):
+            frappe.throw("SG Code must be <b>SG</b> followed by two digits, e.g. SG04.")
+        if self.is_new():
+            return
+        highest = frappe.db.sql(
+            "SELECT MAX(run_number) FROM `tabProduction Batch` WHERE strain = %s", self.name
+        )[0][0] or 0
+        if (self.last_run_number or 0) < highest:
+            frappe.throw(
+                f"Last Run Number cannot be below <b>{highest}</b>, "
+                "which an existing batch already uses."
+            )
 
     @frappe.whitelist()
     def update_generation_count(self):

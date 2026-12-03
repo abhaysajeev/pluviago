@@ -1,8 +1,21 @@
 import frappe
 from frappe.model.document import Document
 
+from pluviago.pluviago_biotech.utils.batch_numbering import (
+    FLASK_VESSELS,
+    STAGE_VESSEL,
+    make_batch_number,
+    make_stage_number,
+    parent_base,
+    stop_code,
+)
+
 STAGE_SEQUENCE = ["Flask", "25L PBR", "275L PBR", "925L PBR", "6600L PBR", "Harvested", "Disposed"]
-STAGE_TO_GEN = {"Flask": 1, "25L PBR": 2, "275L PBR": 3, "925L PBR": 4, "6600L PBR": 5}
+# Revival steps happen before the cascade, so they share the Flask generation.
+REVIVAL_STAGES = ("Plate", "10 ml", "50 ml")
+FIRST_GENERATION_STAGES = REVIVAL_STAGES + ("Flask",)
+CLOSED_STATUSES = ("Harvested", "Disposed", "Banked")
+STAGE_TO_GEN = {"Plate": 1, "10 ml": 1, "50 ml": 1, "Flask": 1, "25L PBR": 2, "275L PBR": 3, "925L PBR": 4, "6600L PBR": 5}
 STAGE_VOLUMES = {
     "Flask": 1,
     "25L PBR": 25,
@@ -13,38 +26,26 @@ STAGE_VOLUMES = {
 RETURN_ELIGIBLE_STAGES = ("275L PBR", "6600L PBR")
 
 
-STAGE_NAME_CODE = {
-    "Flask": "FLK",
-    "25L PBR": "P25",
-    "275L PBR": "P275",
-    "925L PBR": "P925",
-    "6600L PBR": "P6600",
-}
-
-
 class ProductionBatch(Document):
-    def autoname(self):
-        """Batch numbers are derived from the inoculum source (strain + stage)
-        instead of an arbitrary counter. Root batches (no parent) are marked
-        with a trailing -R, since they ARE the inoculum source for everything
-        that traces back to them via parent_batch/mother_batch."""
-        from frappe.model.naming import make_autoname
-
-        strain_code = frappe.db.get_value("Pluviago Strain", self.strain, "strain_id") or "STR"
-        stage_code = STAGE_NAME_CODE.get(self.current_stage, "GEN")
-
-        if not self.parent_batch:
-            self.name = make_autoname(f"{strain_code}-{stage_code}-R-.####")
-        else:
-            self.name = make_autoname(f"{strain_code}-{stage_code}-.####")
+    def _validate_links(self):
+        # An amended root batch is copied with mother_batch pointing at the
+        # cancelled original. Frappe rejects that link before any hook runs, so
+        # clear it here; before_validate recomputes it.
+        if self.amended_from and self.mother_batch == self.amended_from:
+            self.mother_batch = None
+        super()._validate_links()
 
     def before_validate(self):
+        self._set_vessel_code()
         if self.current_stage and self.current_stage in STAGE_VOLUMES:
             if self.current_stage == "Flask":
                 # Flask capacity is editable — physical flasks vary in size.
                 # Only default it when empty; never override an operator's value.
                 if not self.reactor_volume:
-                    self.reactor_volume = STAGE_VOLUMES["Flask"]
+                    self.reactor_volume = (
+                        float(self.vessel_code[1:]) if self.vessel_code in FLASK_VESSELS
+                        else STAGE_VOLUMES["Flask"]
+                    )
             else:
                 # PBR stages are standardized equipment — always enforced.
                 self.reactor_volume = STAGE_VOLUMES[self.current_stage]
@@ -52,6 +53,7 @@ class ProductionBatch(Document):
             self.lineage_status = "Active"
         self._set_mother_batch()
         self._set_volume_rollups()
+        self._set_start_volume()
 
     def _set_volume_rollups(self):
         """Medium total is computed from the Volume Additions log, not hand-entered,
@@ -70,14 +72,128 @@ class ProductionBatch(Document):
             )
             self.mother_batch = parent_mother or self.parent_batch
 
-    def before_save(self):
-        if not self.batch_number:
-            self.batch_number = self.name
+    # ── Batch numbering ──────────────────────────────────────────────────────
+
+    def _set_vessel_code(self):
+        if self.current_stage in STAGE_VESSEL:
+            self.vessel_code = STAGE_VESSEL[self.current_stage]
+        elif self.current_stage == "Flask" and self.vessel_code not in FLASK_VESSELS:
+            self.vessel_code = None
+
+    def _set_start_volume(self):
+        """Default to inoculum plus the medium added on the inoculation day."""
+        if self.start_volume or self.vessel_code == "PL":
+            return
+        same_day = sum(
+            r.volume_added or 0 for r in self.volume_additions
+            if str(r.addition_date) == str(self.inoculation_date)
+        )
+        self.start_volume = round((self.inoculum_volume_in or 0) + same_day, 6)
+
+    def _validate_source(self):
+        if not self.source:
+            frappe.throw("Select a <b>Source</b> (FR / RB / DC / BK).")
+        if self.current_stage == "Flask" and not self.vessel_code:
+            frappe.throw("Select the flask size in <b>Vessel Code</b>.")
+        if self.source == "FR" and self.parent_batch and not self.same_run_as_parent:
+            frappe.throw("Source <b>FR</b> (fresh spore) cannot have a Parent Batch.")
+        if self.source == "RB" and not self.parent_batch:
+            frappe.throw("Source <b>RB</b> requires a Parent Batch.")
+        if self.source != "BK":
+            self.bank_lot = None
+        elif not self.bank_lot:
+            frappe.throw("Source <b>BK</b> requires a Bank Lot.")
+        elif frappe.db.get_value("Bank Lot", self.bank_lot, "strain") != self.strain:
+            frappe.throw("The Bank Lot belongs to a different strain.")
+
+        self.step_suffix = (self.step_suffix or "").strip()
+        if "(" in self.step_suffix or ")" in self.step_suffix:
+            frappe.throw("Step / Lot Suffix cannot contain brackets.")
+        if self.same_run_as_parent:
+            if not self.parent_batch:
+                frappe.throw("<b>Same Run as Parent</b> requires a Parent Batch.")
+            if not self.step_suffix:
+                frappe.throw("A revival step or sub-lot needs a <b>Step / Lot Suffix</b>.")
+            if frappe.db.get_value("Production Batch", self.parent_batch, "strain") != self.strain:
+                frappe.throw("A batch can only share a run with a parent of the same strain.")
+
+    def _set_run_number(self):
+        """
+        Allocated once, on first save. Reallocated only if a draft changes what
+        the run depends on. A value sent by the client is never trusted.
+        """
+        before = self.get_doc_before_save()
+        if before:
+            self.run_number = before.run_number
+            unchanged = (
+                self.strain == before.strain
+                and self.same_run_as_parent == before.same_run_as_parent
+                and (not self.same_run_as_parent or self.parent_batch == before.parent_batch)
+            )
+            if self.run_number and unchanged:
+                return
+        elif self.amended_from and self.run_number:
+            return
+
+        if self.same_run_as_parent:
+            self.run_number = frappe.db.get_value("Production Batch", self.parent_batch, "run_number")
+            if not self.run_number:
+                frappe.throw(f"Parent batch <b>{self.parent_batch}</b> has no Run Number.")
+            return
+
+        # Row lock held until commit, so two users cannot take the same run
+        last = frappe.db.get_value(
+            "Pluviago Strain", self.strain, "last_run_number", for_update=True
+        )
+        self.run_number = (last or 0) + 1
+        # Bumps the strain's modified time, so a stale strain form cannot undo this
+        frappe.db.set_value("Pluviago Strain", self.strain, "last_run_number", self.run_number)
+
+    def _parent_ref(self):
+        if self.same_run_as_parent:
+            return ""
+        if self.source == "BK":
+            return self.bank_lot
+        if self.source not in ("RB", "DC") or not self.parent_batch:
+            return ""
+        number = frappe.db.get_value("Production Batch", self.parent_batch, "stage_number")
+        if not number:
+            frappe.throw(f"Parent batch <b>{self.parent_batch}</b> has no batch number yet.")
+        return parent_base(number)
+
+    def _set_batch_number(self):
+        if not self.vessel_code:  # "Harvested" / "Disposed" stages keep their number
+            return
+        sg_code = frappe.db.get_value("Pluviago Strain", self.strain, "sg_code")
+        if not sg_code:
+            frappe.throw(
+                f"Strain <b>{self.strain}</b> has no <b>SG Code</b>. "
+                "Set it (e.g. SG04) on the Pluviago Strain record."
+            )
+        start_volume = self.start_volume or (0 if self.current_stage in REVIVAL_STAGES else None)
+        self.stage_number = make_stage_number(
+            sg_code, self.run_number, self.vessel_code, start_volume,
+            self.transfer_volume or None, self.inoculation_date, self.source,
+            self._parent_ref(), self.step_suffix,
+        )
+        duplicate = frappe.db.get_value(
+            "Production Batch",
+            {"stage_number": self.stage_number, "docstatus": ["!=", 2], "name": ["!=", self.name]},
+        )
+        if duplicate:
+            frappe.throw(
+                f"Batch number <b>{self.stage_number}</b> is already used by {duplicate}. "
+                "Use a different Step / Lot Suffix."
+            )
+        self.stop_code = ""
+        self.batch_number = self.stage_number
 
     def validate(self):
         # ── Self-parent guard ──────────────────────────────────────────────────
         if self.parent_batch and self.parent_batch == self.name:
             frappe.throw("A batch cannot be its own parent")
+
+        self._validate_source()
 
         # ── Stage sequence enforcement ─────────────────────────────────────────
         if self.parent_batch:
@@ -106,6 +222,8 @@ class ProductionBatch(Document):
             self.status = "Harvested"
         elif self.stage_decision == "Scale Up":
             self.status = "Scaled Up"
+        elif self.stage_decision == "Bank":
+            self.status = "Banked"
 
         # ── Generation number enforcement ──────────────────────────────────────
         if not self.parent_batch:
@@ -116,7 +234,10 @@ class ProductionBatch(Document):
                     f"Generation Number = <b>{expected_gen}</b>."
                 )
         else:
-            if self.current_stage == "Flask":
+            if self.current_stage in REVIVAL_STAGES:
+                if self.generation_number != 1:
+                    frappe.throw("Revival stages must have Generation Number = <b>1</b>.")
+            elif self.current_stage == "Flask":
                 # Return-to-Cultivation: each new Flask always resets to Gen 1
                 if self.generation_number != 1:
                     frappe.throw(
@@ -135,7 +256,7 @@ class ProductionBatch(Document):
                     )
 
         # ── Auto-set actual_completion on terminal decisions ───────────────────
-        if self.stage_decision in ("Harvest", "Dispose") and not self.actual_completion:
+        if self.stage_decision in ("Harvest", "Dispose", "Bank") and not self.actual_completion:
             self.actual_completion = frappe.utils.today()
 
         # ── Contamination gate — contaminated batch cannot be scaled up ────────
@@ -144,6 +265,9 @@ class ProductionBatch(Document):
                 "Cannot scale up a <b>Contaminated</b> batch. "
                 "Change Stage Decision to <b>Harvest</b> or <b>Dispose</b>."
             )
+
+        if self.contamination_status == "Contaminated" and self.stage_decision == "Bank":
+            frappe.throw("Cannot bank a <b>Contaminated</b> batch.")
 
         # ── Contamination gate — no new volume additions on a contaminated batch ──
         if self.contamination_status == "Contaminated" and not self.is_new():
@@ -197,17 +321,39 @@ class ProductionBatch(Document):
                     f"({self.inoculum_volume_in or 0:.2f} L inoculum + "
                     f"{self.medium_volume_used or 0:.2f} L medium = "
                     f"<b>{total_vol:.2f} L</b>) exceeds reactor capacity "
-                    f"(<b>{self.reactor_volume:.0f} L</b>)."
+                    f"(<b>{self.reactor_volume:g} L</b>)."
                 )
+
+        # ── Number last, once everything it depends on is validated ───────────
+        self._set_run_number()
+        self._set_batch_number()
 
     def before_submit(self):
         if self.stage_decision == "Pending":
             frappe.throw(
                 "Cannot submit: <b>Stage Decision</b> is still Pending. "
-                "Set it to Scale Up, Harvest, or Dispose before submitting."
+                "Set it to Scale Up, Harvest, Dispose or Bank before submitting."
             )
+        if self.vessel_code != "PL" and self.stage_decision != "Dispose":
+            if self.current_stage not in REVIVAL_STAGES and not self.start_volume:
+                frappe.throw("Cannot submit: enter the <b>Start Volume</b>.")
+            if not self.transfer_volume:
+                frappe.throw(
+                    "Cannot submit: enter the <b>Transfer Volume</b>. "
+                    "The batch number cannot change after submission."
+                )
+
+        # The outcome letter is set once, here
+        self.stop_code = stop_code(self.stage_decision, self.contamination_status, self.current_stage)
+        self.batch_number = make_batch_number(self.stage_number, self.stop_code)
 
     def on_submit(self):
+        if self.stage_decision == "Bank":
+            self._make_bank_lot(
+                volume=self.transfer_volume, bank_date=self.decision_date,
+                whole_batch=1, ignore_permissions=True,
+            )
+
         # Deduct medium volume — each Volume Addition row from its own Final Medium Batch
         if self.volume_additions:
             from pluviago.pluviago_biotech.utils.stock_utils import deduct_medium_volume
@@ -219,6 +365,7 @@ class ProductionBatch(Document):
 
     def on_cancel(self):
         self.db_set("status", "Active")
+        self._remove_whole_batch_bank_lot()
 
         # Restore medium volume — each Volume Addition row back to its own Final Medium Batch
         if self.volume_additions:
@@ -231,6 +378,46 @@ class ProductionBatch(Document):
 
         # Restore parent status to Active if no other submitted children
         _restore_parent_status(self)
+
+    # ── Banking ──────────────────────────────────────────────────────────────
+
+    def _make_bank_lot(self, volume, bank_date=None, storage_location=None,
+                       whole_batch=0, ignore_permissions=False):
+        lot = frappe.get_doc({
+            "doctype": "Bank Lot",
+            "strain": self.strain,
+            "source_batch": self.name,
+            "run_number": self.run_number,
+            "vessel_code": self.vessel_code,
+            "bank_date": bank_date or frappe.utils.today(),
+            "volume": volume,
+            "storage_location": storage_location,
+            "whole_batch": whole_batch,
+        })
+        lot.insert(ignore_permissions=ignore_permissions)
+        return lot.name
+
+    def _remove_whole_batch_bank_lot(self):
+        for name in frappe.get_all(
+            "Bank Lot", {"source_batch": self.name, "whole_batch": 1}, pluck="name"
+        ):
+            if frappe.db.exists("Production Batch", {"bank_lot": name, "docstatus": ["!=", 2]}):
+                frappe.throw(f"Cannot cancel: Bank Lot <b>{name}</b> is already used by another batch.")
+            frappe.delete_doc("Bank Lot", name, ignore_permissions=True)
+
+    @frappe.whitelist()
+    def take_bank_lot(self, volume, bank_date=None, storage_location=None):
+        """
+        Preserve part of a culture. The batch carries on and its number and
+        outcome letter are unaffected. Requires permission to create a Bank Lot.
+        """
+        from frappe.utils import flt
+
+        if self.docstatus == 2 or self.status in CLOSED_STATUSES:
+            frappe.throw("Cannot take a bank lot from a closed batch.")
+        if flt(volume) <= 0:
+            frappe.throw("Banked volume must be greater than 0.")
+        return self._make_bank_lot(flt(volume), bank_date, storage_location)
 
     def get_lineage(self):
         """Return full ancestor chain for this batch."""
@@ -281,7 +468,8 @@ class ProductionBatch(Document):
 
     @frappe.whitelist()
     def create_return_batch(self, withdrawal_volume, dilution_medium_batch,
-                            dilution_volume, return_date, returned_by, reason):
+                            dilution_volume, return_date, returned_by, reason,
+                            vessel_code=None):
         """
         Return-to-Cultivation workflow.
 
@@ -303,7 +491,7 @@ class ProductionBatch(Document):
                 f"This batch is at <b>{self.current_stage}</b>."
             )
 
-        if self.status in ("Harvested", "Disposed"):
+        if self.status in CLOSED_STATUSES:
             frappe.throw(
                 f"Batch <b>{self.name}</b> is already <b>{self.status}</b>. "
                 "Cannot return a closed batch."
@@ -333,6 +521,9 @@ class ProductionBatch(Document):
         child.strain = self.strain
         child.parent_batch = self.name
         child.current_stage = "Flask"
+        child.vessel_code = vessel_code
+        child.source = "RB"
+        child.start_volume = round(withdrawal_volume + flt(dilution_volume), 6)
         child.generation_number = 1
         child.lineage_status = "Active"
         child.inoculation_date = return_date
@@ -406,7 +597,8 @@ class ProductionBatch(Document):
 
     @frappe.whitelist()
     def create_split_batches(self, n, next_stage, inoculation_date,
-                             medium_batch=None, inoculum_volume_per_child=None):
+                             medium_batch=None, inoculum_volume_per_child=None,
+                             vessel_code=None, same_run=0):
         """
         Creates N sibling child batches at the specified next stage,
         all sharing this batch as parent. Inoculum is deducted from this
@@ -432,7 +624,8 @@ class ProductionBatch(Document):
             current_idx = STAGE_SEQUENCE.index(self.current_stage)
             if next_stage in STAGE_SEQUENCE:
                 next_idx = STAGE_SEQUENCE.index(next_stage)
-                if next_idx != current_idx + 1:
+                flask_lots = cint(same_run) and next_stage == self.current_stage == "Flask"
+                if next_idx != current_idx + 1 and not flask_lots:
                     expected = STAGE_SEQUENCE[current_idx + 1] if current_idx + 1 < len(STAGE_SEQUENCE) else "none"
                     frappe.throw(
                         f"Stage sequence violation: from <b>{self.current_stage}</b>, "
@@ -440,7 +633,7 @@ class ProductionBatch(Document):
                         f"Cannot jump to <b>{next_stage}</b>."
                     )
 
-        if self.status in ("Harvested", "Disposed"):
+        if self.status in CLOSED_STATUSES:
             frappe.throw(
                 f"Batch <b>{self.name}</b> is already <b>{self.status}</b>. "
                 "Cannot split a closed batch."
@@ -459,13 +652,27 @@ class ProductionBatch(Document):
                     f"(<b>{remaining_culture:.3f} L</b>) in this batch."
                 )
 
+        # Sub-lots are numbered 1, 2, 3; sub-lots of lot "1" are 1a, 1b, 1c
+        parent_suffix = self.step_suffix or ""
+
         created = []
         for i in range(n):
             child = frappe.new_doc("Production Batch")
             child.strain = self.strain
             child.parent_batch = self.name
             child.current_stage = next_stage
-            child.generation_number = (self.generation_number or 1) + 1
+            child.vessel_code = vessel_code
+            child.source = "RB"
+            if cint(same_run):
+                child.same_run_as_parent = 1
+                child.step_suffix = (
+                    parent_suffix + "abcdefghij"[i] if parent_suffix[-1:].isdigit()
+                    else f"{parent_suffix}{i + 1}"
+                )
+            child.generation_number = (
+                1 if next_stage in FIRST_GENERATION_STAGES
+                else (self.generation_number or 1) + 1
+            )
             child.lineage_status = "Active"
             child.inoculation_date = inoculation_date
             child.final_medium_batch = medium_batch or None

@@ -1,15 +1,23 @@
 {
  "actions": [],
- "autoname": "autoname",
+ "autoname": "naming_series:",
  "creation": "2024-01-01 00:00:00.000000",
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "naming_series",
   "batch_number",
+  "stage_number",
+  "stop_code",
+  "run_number",
   "strain",
+  "source",
+  "bank_lot",
   "generation_number",
   "parent_batch",
+  "same_run_as_parent",
+  "step_suffix",
   "mother_batch",
   "column_break_header",
   "phase",
@@ -19,6 +27,7 @@
   "sop_reference",
   "section_break_stage",
   "current_stage",
+  "vessel_code",
   "inoculation_date",
   "column_break_stage",
   "reactor_volume",
@@ -28,6 +37,8 @@
   "column_break_medium",
   "medium_volume_used",
   "section_break_culture",
+  "start_volume",
+  "transfer_volume",
   "culture_volume_available",
   "inoculum_volume_in",
   "column_break_culture",
@@ -53,15 +64,51 @@
   "column_break_phase_transition",
   "phase_transition_notes",
   "section_break_remarks",
-  "remarks"
+  "remarks",
+  "amended_from"
  ],
  "fields": [
+  {
+   "default": "PB-.YYYY.-.####",
+   "fieldname": "naming_series",
+   "fieldtype": "Select",
+   "label": "Series",
+   "no_copy": 1,
+   "options": "PB-.YYYY.-.####",
+   "set_only_once": 1
+  },
   {
    "fieldname": "batch_number",
    "fieldtype": "Data",
    "label": "Batch Number",
    "no_copy": 1,
-   "read_only": 1
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "Generated automatically. The outcome letter is added when the batch is submitted."
+  },
+  {
+   "fieldname": "stage_number",
+   "fieldtype": "Data",
+   "label": "Stage Number",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Batch number without the outcome letter. Child batches reference this."
+  },
+  {
+   "fieldname": "stop_code",
+   "fieldtype": "Data",
+   "label": "Stop Code",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "C completed, H harvested early, T terminated, B banked."
+  },
+  {
+   "fieldname": "run_number",
+   "fieldtype": "Int",
+   "label": "Run Number",
+   "read_only": 1,
+   "no_copy": 1,
+   "non_negative": 1
   },
   {
    "fieldname": "strain",
@@ -70,6 +117,23 @@
    "label": "Strain",
    "options": "Pluviago Strain",
    "reqd": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "Source",
+   "options": "\nFR\nRB\nDC\nBK",
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "description": "FR fresh spore, RB from a running batch, DC direct culture, BK from a bank lot."
+  },
+  {
+   "fieldname": "bank_lot",
+   "fieldtype": "Link",
+   "label": "Bank Lot",
+   "options": "Bank Lot",
+   "depends_on": "eval:doc.source=='BK'",
+   "mandatory_depends_on": "eval:doc.source=='BK'"
   },
   {
    "default": "1",
@@ -84,6 +148,21 @@
    "fieldtype": "Link",
    "label": "Parent Batch",
    "options": "Production Batch"
+  },
+  {
+   "default": "0",
+   "fieldname": "same_run_as_parent",
+   "fieldtype": "Check",
+   "label": "Same Run as Parent",
+   "depends_on": "eval:doc.parent_batch",
+   "description": "Tick for a revival step or a sub-lot: it keeps the parent's run number."
+  },
+  {
+   "fieldname": "step_suffix",
+   "fieldtype": "Data",
+   "label": "Step / Lot Suffix",
+   "mandatory_depends_on": "eval:doc.same_run_as_parent",
+   "description": "e.g. P1, P2, M10, F50, 1a"
   },
   {
    "description": "Ultimate lineage origin — the root batch this entire cultivation chain descended from. Auto-computed.",
@@ -139,13 +218,23 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Current Stage",
-   "options": "Flask\n25L PBR\n275L PBR\n925L PBR\n6600L PBR\nHarvested\nDisposed",
+   "options": "Plate\n10 ml\n50 ml\nFlask\n25L PBR\n275L PBR\n925L PBR\n6600L PBR\nHarvested\nDisposed",
    "reqd": 1
+  },
+  {
+   "fieldname": "vessel_code",
+   "fieldtype": "Select",
+   "label": "Vessel Code",
+   "options": "\nPL\nF0.01\nF0.05\nF0.1\nF0.25\nF0.5\nF1\nF2\nF5\nF10\nP25\nP275\nP925\nP6600",
+   "read_only_depends_on": "eval:doc.current_stage!='Flask'",
+   "mandatory_depends_on": "eval:doc.current_stage=='Flask'",
+   "description": "Choose the flask size. Set automatically for other stages."
   },
   {
    "fieldname": "inoculation_date",
    "fieldtype": "Date",
-   "label": "Inoculation Date"
+   "label": "Inoculation Date",
+   "reqd": 1
   },
   {
    "fieldname": "column_break_stage",
@@ -191,6 +280,20 @@
    "fieldname": "section_break_culture",
    "fieldtype": "Section Break",
    "label": "Culture Volume Tracking"
+  },
+  {
+   "fieldname": "start_volume",
+   "fieldtype": "Float",
+   "label": "Start Volume (L)",
+   "non_negative": 1,
+   "description": "Total volume at inoculation (culture + medium). Filled from inoculum and same-day additions if left empty."
+  },
+  {
+   "fieldname": "transfer_volume",
+   "fieldtype": "Float",
+   "label": "Transfer Volume (L)",
+   "non_negative": 1,
+   "description": "Total volume at transfer out. Required to submit Scale Up, Harvest or Bank."
   },
   {
    "fieldname": "culture_volume_available",
@@ -244,7 +347,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Stage Decision",
-   "options": "Pending\nScale Up\nHarvest\nDispose"
+   "options": "Pending\nScale Up\nHarvest\nDispose\nBank"
   },
   {
    "fieldname": "decision_date",
@@ -296,7 +399,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Active\nHarvested\nDisposed\nScaled Up\nContaminated"
+   "options": "Active\nHarvested\nDisposed\nScaled Up\nContaminated\nBanked"
   },
   {
    "fieldname": "lineage_status",
@@ -343,6 +446,15 @@
    "fieldname": "remarks",
    "fieldtype": "Text",
    "label": "Remarks"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "options": "Production Batch",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1
   }
  ],
  "is_submittable": 1,
@@ -363,11 +475,11 @@
    "label": "Return Event (Origin)"
   }
  ],
- "modified": "2026-05-20 00:00:00.000000",
+ "modified": "2026-12-03 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Pluviago Biotech",
  "name": "Production Batch",
- "naming_rule": "By script",
+ "naming_rule": "By Naming Series",
  "owner": "Administrator",
  "permissions": [
   {
@@ -460,5 +572,7 @@
  "sort_order": "DESC",
  "states": [],
  "title_field": "batch_number",
- "track_changes": 1
+ "track_changes": 1,
+ "search_fields": "batch_number,strain,current_stage",
+ "show_title_field_in_link": 1
 }
